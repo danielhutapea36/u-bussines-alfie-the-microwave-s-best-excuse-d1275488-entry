@@ -75,7 +75,10 @@ def write_excuse(out_dir):
     back = target.read_bytes()
     if back != payload:
         raise RuntimeError("entry.txt on disk is not the excuse")
-    if len(back.decode("utf-8")) > CHAR_LIMIT:
+    decoded = back.decode("utf-8")
+    if decoded != text:
+        raise RuntimeError("entry.txt on disk reads back differently")
+    if len(decoded) > CHAR_LIMIT:
         raise RuntimeError("entry.txt on disk breaks the character gate")
     digest = hashlib.sha256(back).hexdigest()
     print(

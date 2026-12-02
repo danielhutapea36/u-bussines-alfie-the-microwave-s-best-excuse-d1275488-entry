@@ -1,112 +1,130 @@
 #!/usr/bin/env python3
 """The Microwave's Best Excuse — make.fun entry.
 
-Writes one excuse line, a single line of at most 280 characters, to
-entry.txt under MAKEFUN_OUTPUT_DIR (default /output). Deterministic
-by design: stdlib only, no network, no randomness, no clock reads.
-Repeated runs produce byte-identical output.
+The program writes a single excuse line to entry.txt inside the
+output directory named by MAKEFUN_OUTPUT_DIR (or /output when that
+is unset). It is deterministic on purpose: only the standard
+library, no network, no random choices, no reading the clock, so
+every run writes the same bytes.
 
-The line: the microwave's defence is not that it failed — it heated
-every inch of the burrito except the middle, and the middle is the
-one part that seceded. A cold middle is not a broken machine; it is
-a middle that filed for independence years ago and now refuses all
-outside warmth on principle. Deadpan, first person, one sentence.
+The excuse itself is the microwave speaking for its own defence.
+It did heat the burrito — every inch of it except the middle, and
+the middle is not its fault: the middle filed for independence
+years ago and now refuses all outside warmth on principle. One
+sentence, first person, deadpan.
 """
 
-import argparse
 import hashlib
 import os
 import sys
+from pathlib import Path
 
-LINE = (
+EXCUSE = (
     "I heated every inch of your burrito except the middle, which "
     "filed for independence years ago and refuses all outside warmth "
     "on principle."
 )
 
-MAX_LINE_CHARS = 280  # competition ceiling for the single line
+CHAR_LIMIT = 280  # the competition's ceiling, counted in characters
+
+# Characters that look like nothing but are not nothing: a zero-width
+# space or a soft hyphen would let the judged text hide length the
+# eye cannot see, so the excuse must not contain any of them.
+INVISIBLE = "\u200b\u200c\u200d\ufeff\u00ad\u2060"
 
 
-def build_line():
-    """Return the one-line excuse to enter.
+def excuse():
+    """Return the excuse line, rejecting anything that breaks the gate.
 
-    The result must be exactly one line of 1 to 280 characters, with
-    no trailing newline and no embedded newline.
+    The gate is the competition's own: one line, 1 to 280 characters,
+    no trailing newline, no hidden or control characters.
     """
-    text = LINE
-    if not isinstance(text, str):
-        raise TypeError("line must be a string")
-    if not 1 <= len(text) <= MAX_LINE_CHARS:
+    text = EXCUSE
+    if type(text) is not str:
+        raise TypeError("the excuse has to be text")
+    size = len(text)
+    if size < 1 or size > CHAR_LIMIT:
         raise ValueError(
-            "line must be 1-%d characters, got %d"
-            % (MAX_LINE_CHARS, len(text))
+            "the excuse has to be 1-%d characters, not %d"
+            % (CHAR_LIMIT, size)
         )
-    if text.endswith("\n") or text.endswith("\r"):
-        raise ValueError("line must not end with a newline")
+    if text[-1] in "\r\n":
+        raise ValueError("the excuse must not end on a newline")
     if "\n" in text or "\r" in text:
-        raise ValueError("line must be a single line: no embedded newline")
-    if not text.strip():
-        raise ValueError("line must not be blank")
-    if text != text.strip():
-        raise ValueError("line must not have leading or trailing whitespace")
-    # Invisible characters would pass the gate while hiding in the
-    # judged text (a zero-width space is not a visible character, so
-    # the line would look shorter than it is). Reject them, and any
-    # control character, outright.
-    invisible = (
-        "\u200b"  # zero-width space
-        "\u200c"  # zero-width non-joiner
-        "\u200d"  # zero-width joiner
-        "\ufeff"  # byte order mark
-        "\u00ad"  # soft hyphen
-        "\u2060"  # word joiner
-    )
-    if any(ch in text for ch in invisible):
-        raise ValueError("line must not contain invisible characters")
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
-        raise ValueError("line must not contain control characters")
+        raise ValueError("the excuse has to be one line, not several")
+    stripped = text.strip()
+    if not stripped:
+        raise ValueError("the excuse must not be blank")
+    if stripped != text:
+        raise ValueError("the excuse must not be padded with spaces")
+    if any(ch in INVISIBLE for ch in text):
+        raise ValueError("the excuse must not hide invisible characters")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise ValueError("the excuse must not hold control characters")
     return text
 
 
-def write_entry(out_dir):
-    """Validate the line and write it to entry.txt under out_dir."""
-    line = build_line()
-    os.makedirs(out_dir, exist_ok=True)
-    out_path = os.path.join(out_dir, "entry.txt")
-    data = line.encode("utf-8")
-    with open(out_path, "wb") as f:
-        f.write(data)
-    # Read-back check: what landed on disk must be exactly the line,
-    # and its character count must still sit inside the gate.
-    with open(out_path, "rb") as f:
-        on_disk = f.read()
-    if on_disk != data:
-        raise RuntimeError("read-back check failed: entry.txt differs")
-    if not 1 <= len(on_disk.decode("utf-8")) <= MAX_LINE_CHARS:
-        raise RuntimeError("read-back check failed: char count outside gate")
-    digest = hashlib.sha256(on_disk).hexdigest()
-    print("wrote %s (%d chars, %d bytes, sha256 %s)"
-          % (out_path, len(line), len(data), digest))
-    return out_path
+def write_excuse(out_dir):
+    """Check the excuse, write it, and prove the disk copy matches."""
+    text = excuse()
+    folder = Path(out_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / "entry.txt"
+    payload = text.encode("utf-8")
+    target.write_bytes(payload)
+    back = target.read_bytes()
+    if back != payload:
+        raise RuntimeError("entry.txt on disk is not the excuse")
+    if len(back.decode("utf-8")) > CHAR_LIMIT:
+        raise RuntimeError("entry.txt on disk breaks the character gate")
+    digest = hashlib.sha256(back).hexdigest()
+    print(
+        "wrote %s: %d characters, %d bytes, sha256 %s"
+        % (target, len(text), len(payload), digest)
+    )
+    return target
+
+
+def parse_args(argv):
+    """Read --out-dir and --verify-only off the command line.
+
+    Returns (out_dir, verify_only). Anything else is a usage error
+    that exits 1; --help prints the usage and exits 0.
+    """
+    out_dir = None
+    verify_only = False
+    rest = list(argv)
+    while rest:
+        arg = rest.pop(0)
+        if arg == "--verify-only":
+            verify_only = True
+        elif arg == "--out-dir":
+            if not rest:
+                print("usage: main.py [--out-dir DIR] [--verify-only]",
+                      file=sys.stderr)
+                raise SystemExit(1)
+            out_dir = rest.pop(0)
+        elif arg in ("-h", "--help"):
+            print("usage: main.py [--out-dir DIR] [--verify-only]")
+            raise SystemExit(0)
+        else:
+            print("usage: main.py [--out-dir DIR] [--verify-only]",
+                  file=sys.stderr)
+            raise SystemExit(1)
+    return out_dir, verify_only
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Write the one-line microwave excuse to entry.txt.")
-    parser.add_argument(
-        "--out-dir", default=None,
-        help="output directory (default: $MAKEFUN_OUTPUT_DIR or /output)")
-    parser.add_argument(
-        "--verify-only", action="store_true",
-        help="only validate the line, do not write entry.txt")
-    args = parser.parse_args(argv)
-    if args.verify_only:
-        line = build_line()
-        print("line valid (%d chars, sha256 %s)"
-              % (len(line), hashlib.sha256(line.encode("utf-8")).hexdigest()))
+    out_dir, verify_only = parse_args(
+        sys.argv[1:] if argv is None else argv)
+    if verify_only:
+        text = excuse()
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        print("excuse is valid: %d characters, sha256 %s"
+              % (len(text), digest))
         return 0
-    out_dir = args.out_dir or os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    write_entry(out_dir)
+    folder = out_dir or os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    write_excuse(folder)
     return 0
 
 
